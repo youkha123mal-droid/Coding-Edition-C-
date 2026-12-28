@@ -21,14 +21,21 @@ jobs:
           version: "6.8.3"
           host: all_os
           target: android
+          arch: android_armv7
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          host: all_os
+          target: android
           arch: android_arm64_v8a
       - name: Android SDK and NDK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;26.1.10909125" "platforms;android-34" "build-tools;34.0.0" > /dev/null
       - name: Build APK
         run: |
-          chmod +x $QT_ROOT_DIR/bin/*
+          chmod +x $QT_ROOT_DIR/../android_*/bin/*
           $QT_ROOT_DIR/bin/qt-cmake -S "$SRC" -B build -DCMAKE_BUILD_TYPE=Debug \
+            "-DQT_ANDROID_ABIS=arm64-v8a;armeabi-v7a" \
             -DQT_HOST_PATH=$QT_HOST_PATH \
             -DANDROID_SDK_ROOT=$ANDROID_HOME \
             -DANDROID_NDK_ROOT=$ANDROID_HOME/ndk/26.1.10909125
