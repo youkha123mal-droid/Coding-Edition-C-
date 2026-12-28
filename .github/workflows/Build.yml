@@ -4,58 +4,49 @@ permissions:
   contents: write
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - name: Unzip project
         run: |
           mkdir src
           unzip -o -q "$(ls *.zip | head -n1)" -d src
-          dir=$(dirname "$(find src -name CMakeLists.txt | head -n1)")
-          test -f "$dir/main.cpp"
-          echo "SRC=$dir" >> $GITHUB_ENV
+          echo "SRC=$PWD/$(dirname "$(find src -name SharpPad.pro | head -n1)")" >> $GITHUB_ENV
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "5.15.2"
+          host: linux
+          target: android
+          arch: android
+      - name: Android SDK and NDK (needs Java 17)
+        run: |
+          export JAVA_HOME=$JAVA_HOME_17_X64
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;21.4.7075529" "platforms;android-30" "build-tools;30.0.3" > /dev/null
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: "17" }
-      - uses: jurplel/install-qt-action@v4
-        with:
-          version: "6.8.3"
-          host: all_os
-          target: android
-          arch: android_armv7
-      - uses: jurplel/install-qt-action@v4
-        with:
-          version: "6.8.3"
-          host: all_os
-          target: android
-          arch: android_arm64_v8a
-      - name: Android SDK and NDK
-        run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;26.1.10909125" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+        with: { distribution: temurin, java-version: "8" }
       - name: Build APK
+        env:
+          ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+          ANDROID_NDK_ROOT: /usr/local/lib/android/sdk/ndk/21.4.7075529
         run: |
-          chmod +x $QT_ROOT_DIR/../android_*/bin/*
-          $QT_ROOT_DIR/bin/qt-cmake -S "$SRC" -B build -DCMAKE_BUILD_TYPE=Debug \
-            "-DQT_ANDROID_ABIS=arm64-v8a;armeabi-v7a" \
-            -DQT_HOST_PATH=$QT_HOST_PATH \
-            -DANDROID_SDK_ROOT=$ANDROID_HOME \
-            -DANDROID_NDK_ROOT=$ANDROID_HOME/ndk/26.1.10909125
-          cmake --build build --target apk --parallel
+          pkg="$SRC/android"
+          mkdir -p "$pkg/res/drawable"
+          cp "$SRC/icon.xml" "$pkg/res/drawable/"
+          cp "$(qmake -query QT_INSTALL_PREFIX)/src/android/templates/AndroidManifest.xml" "$pkg/"
+          sed -i 's/<application /<application android:icon="@drawable\/icon" /; s/package="org.qtproject.example"/package="com.example.sharppad"/' "$pkg/AndroidManifest.xml"
+          mkdir build && cd build
+          qmake ANDROID_ABIS="armeabi-v7a arm64-v8a" "$SRC/SharpPad.pro"
+          make -j$(nproc)
+          make install INSTALL_ROOT=$PWD/android-build
+          androiddeployqt --input android-SharpPad-deployment-settings.json --output android-build \
+            --android-platform android-30 --jdk $JAVA_HOME --gradle
+          cp android-build/build/outputs/apk/debug/*.apk ../SharpPad.apk
       - name: Verify APK
         run: |
-          apk=$(find build -path '*outputs/apk/debug/*.apk' | head -n1)
-          test -n "$apk"
-          cp "$apk" SharpPad.apk
-          tools=$ANDROID_HOME/build-tools/34.0.0
-          $tools/apksigner verify --verbose SharpPad.apk
+          tools=$ANDROID_HOME/build-tools/30.0.3
+          JAVA_HOME=$JAVA_HOME_17_X64 PATH=$JAVA_HOME_17_X64/bin:$PATH $tools/apksigner verify --verbose SharpPad.apk
           $tools/aapt dump badging SharpPad.apk | grep -E "package|sdkVersion|native-code"
-          ls -l SharpPad.apk
-          sha256sum SharpPad.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SharpPad-apk
-          path: SharpPad.apk
       - name: Publish to Releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "v$GITHUB_RUN_NUMBER" SharpPad.apk --title "SharpPad $GITHUB_RUN_NUMBER" --notes "APK for testing"
+        run: gh release create "v$GITHUB_RUN_NUMBER" SharpPad.apk --title "SharpPad $GITHUB_RUN_NUMBER" --notes "Android 7+"
