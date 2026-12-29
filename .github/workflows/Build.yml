@@ -1,4 +1,4 @@
-name: Build SharpRun APK
+name: Build VS Android APK
 on: [push, workflow_dispatch]
 permissions:
   contents: write
@@ -14,14 +14,14 @@ jobs:
       - run: dotnet workload install maui-android
       - name: Build APK
         run: |
-          unzip -o -q SharpRun.zip -d src
+          unzip -o -q VS-Android.zip -d src
           dotnet publish src/SharpRun.csproj -c Release -f net10.0-android \
             -p:AndroidPackageFormat=apk -p:AndroidSdkDirectory=$ANDROID_HOME \
             -p:AcceptAndroidSDKLicenses=True -o out
-          cp out/*-Signed.apk SharpRun.apk
+          cp out/*-Signed.apk VS-Android.apk
       - uses: actions/upload-artifact@v4
-        with: { name: SharpRun-apk, path: SharpRun.apk }
+        with: { name: VS-Android-apk, path: VS-Android.apk }
       - name: Publish to Releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v$GITHUB_RUN_NUMBER" SharpRun.apk --title "SharpRun $GITHUB_RUN_NUMBER" --notes "Android 7+"
+        run: gh release create "v$GITHUB_RUN_NUMBER" VS-Android.apk --title "VS Android $GITHUB_RUN_NUMBER" --notes "Android 7+"
