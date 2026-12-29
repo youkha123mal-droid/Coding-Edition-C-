@@ -1,52 +1,27 @@
-name: Build SharpPad APK
+name: Build SharpRun APK
 on: [push, workflow_dispatch]
 permissions:
   contents: write
 jobs:
   apk:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip project
-        run: |
-          mkdir src
-          unzip -o -q "$(ls *.zip | head -n1)" -d src
-          echo "SRC=$PWD/$(dirname "$(find src -name SharpPad.pro | head -n1)")" >> $GITHUB_ENV
-      - uses: jurplel/install-qt-action@v4
-        with:
-          version: "5.15.2"
-          host: linux
-          target: android
-          arch: android
-      - name: Android SDK and NDK (needs Java 17)
-        run: |
-          export JAVA_HOME=$JAVA_HOME_17_X64
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;21.4.7075529" "platforms;android-30" "build-tools;30.0.3" > /dev/null
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: "10.0.x" }
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: "8" }
+        with: { distribution: microsoft, java-version: "21" }
+      - run: dotnet workload install maui-android
       - name: Build APK
-        env:
-          ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-          ANDROID_NDK_ROOT: /usr/local/lib/android/sdk/ndk/21.4.7075529
         run: |
-          pkg="$SRC/android"
-          mkdir -p "$pkg/res/drawable"
-          cp "$SRC/icon.xml" "$pkg/res/drawable/"
-          cp "$(qmake -query QT_INSTALL_PREFIX)/src/android/templates/AndroidManifest.xml" "$pkg/"
-          sed -i 's/<application /<application android:icon="@drawable\/icon" /; s/package="org.qtproject.example"/package="com.example.sharppad"/' "$pkg/AndroidManifest.xml"
-          mkdir build && cd build
-          qmake ANDROID_ABIS="armeabi-v7a arm64-v8a" "$SRC/SharpPad.pro"
-          make -j$(nproc)
-          make install INSTALL_ROOT=$PWD/android-build
-          androiddeployqt --input android-SharpPad-deployment-settings.json --output android-build \
-            --android-platform android-30 --jdk $JAVA_HOME --gradle
-          cp android-build/build/outputs/apk/debug/*.apk ../SharpPad.apk
-      - name: Verify APK
-        run: |
-          tools=$ANDROID_HOME/build-tools/30.0.3
-          JAVA_HOME=$JAVA_HOME_17_X64 PATH=$JAVA_HOME_17_X64/bin:$PATH $tools/apksigner verify --verbose SharpPad.apk
-          $tools/aapt dump badging SharpPad.apk | grep -E "package|sdkVersion|native-code"
+          unzip -o -q SharpRun.zip -d src
+          dotnet publish src/SharpRun.csproj -c Release -f net10.0-android \
+            -p:AndroidPackageFormat=apk -p:AndroidSdkDirectory=$ANDROID_HOME \
+            -p:AcceptAndroidSDKLicenses=True -o out
+          cp out/*-Signed.apk SharpRun.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: SharpRun-apk, path: SharpRun.apk }
       - name: Publish to Releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v$GITHUB_RUN_NUMBER" SharpPad.apk --title "SharpPad $GITHUB_RUN_NUMBER" --notes "Android 7+"
+        run: gh release create "v$GITHUB_RUN_NUMBER" SharpRun.apk --title "SharpRun $GITHUB_RUN_NUMBER" --notes "Android 7+"
