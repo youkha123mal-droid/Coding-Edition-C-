@@ -1,9 +1,8 @@
-name: Build APK and Release
+name: Build APK
 
 on:
   push:
-    paths:
-      - '*.zip'
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -12,82 +11,69 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: '21'
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
 
       - name: Unzip project
         run: |
-          shopt -s nullglob
-          zips=(*.zip)
-          if [ "${#zips[@]}" -ne 1 ]; then
-            echo "::error::Keep exactly one .zip file in the repository root (found ${#zips[@]})"
-            exit 1
-          fi
-          unzip -q "${zips[0]}" -d "$RUNNER_TEMP/src"
-          script=$(find "$RUNNER_TEMP/src" -path '*/platform/android/build_apk.sh' | head -n 1)
-          if [ -z "$script" ]; then
-            echo "::error::platform/android/build_apk.sh not found inside the zip"
-            exit 1
-          fi
-          echo "PROJECT_DIR=${script%/platform/android/build_apk.sh}" >> "$GITHUB_ENV"
+          test -f VSAndroid.zip || { echo "VSAndroid.zip not found in the repository root"; exit 1; }
+          unzip -q VSAndroid.zip -d src
+          PROJ=$(find src -name SharpRun.csproj | head -n 1)
+          test -n "$PROJ" || { echo "SharpRun.csproj not found inside the zip"; exit 1; }
+          echo "PROJECT_DIR=$(dirname "$PROJ")" >> "$GITHUB_ENV"
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Install SDK, NDK and Ninja
+      - name: Set app name and icon
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
+          cd "$PROJECT_DIR"
+          sed -i 's|^\[Application\]|[Application(Label = "VS Android", Icon = "@mipmap/appicon", RoundIcon = "@mipmap/appicon_round")]|' Platforms/Android/Main.cs
+          grep -q '@mipmap/appicon' Platforms/Android/Main.cs
+          # Shrink the drawing so round launcher masks do not cut its edges
+          sed -i 's|</defs>|</defs><g transform="translate(54 54) scale(0.85) translate(-54 -54)">|; s|</svg>|</g></svg>|' Resources/AppIcon/appicon.svg
 
-      - name: Prepare signing key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      - name: Install MAUI Android workload
+        run: dotnet workload install maui-android
+
+      - name: Install Android SDK dependencies
+        run: >
+          dotnet build "$PROJECT_DIR/SharpRun.csproj" -t:InstallAndroidDependencies
+          -f net10.0-android
+          -p:AndroidSdkDirectory="$ANDROID_HOME"
+          -p:JavaSdkDirectory="$JAVA_HOME"
+          -p:AcceptAndroidSDKLicenses=True
+
+      - name: Build APK
+        run: >
+          dotnet publish "$PROJECT_DIR/SharpRun.csproj"
+          -c Release
+          -f net10.0-android
+          -p:AndroidPackageFormat=apk
+          -p:AndroidSdkDirectory="$ANDROID_HOME"
+          -p:JavaSdkDirectory="$JAVA_HOME"
+          -o "$GITHUB_WORKSPACE/out"
+
+      - name: Check 32-bit and 64-bit libraries
         run: |
-          KS="$RUNNER_TEMP/release.jks"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
-            PASS="$KEYSTORE_PASSWORD"
-            ALIAS="${KEY_ALIAS:-vsandroid}"
-          else
-            echo "::warning::No keystore secret, using a temporary key"
-            PASS=temporary123
-            ALIAS=vsandroid
-            keytool -genkeypair -keystore "$KS" -storepass "$PASS" -keypass "$PASS" \
-              -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=VS Android"
-          fi
-          {
-            echo "VSAND_KEYSTORE=$KS"
-            echo "VSAND_KEYSTORE_PASSWORD=$PASS"
-            echo "VSAND_KEY_ALIAS=$ALIAS"
-          } >> "$GITHUB_ENV"
+          cp out/*-Signed.apk VS-Android.apk
+          unzip -l VS-Android.apk > apk-files.txt
+          grep -q 'lib/armeabi-v7a/' apk-files.txt
+          grep -q 'lib/arm64-v8a/' apk-files.txt
 
-      - name: Build APK (Android 9+)
-        env:
-          ANDROID_API: '28'
-          ANDROID_ABI: arm64-v8a
-          VSAND_VERSION_CODE: ${{ github.run_number }}
-          VSAND_VERSION_NAME: 1.0.${{ github.run_number }}
-        run: bash "$PROJECT_DIR/platform/android/build_apk.sh" release
-
-      - name: Publish Release
+      - name: Publish to Releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          APK="$RUNNER_TEMP/VS-Android-1.0.${GITHUB_RUN_NUMBER}.apk"
-          cp "$PROJECT_DIR/dist/VS-Android-release.apk" "$APK"
-          gh release create "v1.0.${GITHUB_RUN_NUMBER}" "$APK" \
-            --target "$GITHUB_SHA" \
-            --title "VS Android 1.0.${GITHUB_RUN_NUMBER}" \
-            --notes "APK for Android 9+ (arm64-v8a)"
+        run: >
+          gh release create "v3.0.0-build.${{ github.run_number }}" VS-Android.apk
+          --title "VS Android 3.0.0 (build ${{ github.run_number }})"
+          --notes "APK for 32-bit and 64-bit ARM phones, Android 9 and newer."
+          --target "${{ github.sha }}"
